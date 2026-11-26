@@ -1,0 +1,234 @@
+function ISO-Sec {
+    Write-Host ""
+    Write-Host "Searching for .iso files on USB and local drives / ISO dosyalari araniyor..." -ForegroundColor Cyan
+    $bulunanlar = @()
+    $suruculer = Get-PSDrive -PSProvider FileSystem | Select-Object -ExpandProperty Root
+    foreach ($drv in $suruculer) {
+        $isos = Get-ChildItem -Path $drv -Filter "*.iso" -Depth 2 -ErrorAction SilentlyContinue
+        if ($isos) { $bulunanlar += $isos }
+    }
+    if ($bulunanlar.Count -eq 0) {
+        Write-Host "No .iso files found! / USB veya disklerde hic .iso dosyasi bulunamadi!" -ForegroundColor Red
+        return $null
+    }
+    Write-Host ""
+    for ($i = 0; $i -lt $bulunanlar.Count; $i++) {
+        $boyutGB = [math]::Round($bulunanlar[$i].Length / 1GB, 2)
+        Write-Host "$($i+1) - $($bulunanlar[$i].FullName) ($boyutGB GB)" -ForegroundColor Yellow
+    }
+    Write-Host ""
+    $sec = Read-Host "Select ISO number / ISO numarasini secin (1-$($bulunanlar.Count))"
+    $idx = 0
+    if ([int]::TryParse($sec, [ref]$idx) -and $idx -ge 1 -and $idx -le $bulunanlar.Count) {
+        return $bulunanlar[$idx - 1].FullName
+    }
+    Write-Host "Invalid selection / Gecersiz secim." -ForegroundColor Red
+    return $null
+}
+
+Write-Host "=== WINDOWS ISO & UPGRADE MANAGEMENT TOOL ===" -ForegroundColor Cyan
+Write-Host "1 - Download Windows 11/10 ISO        (Surum secmeli ISO indir: 26H2, 25H2, 24H2, 23H2)" -ForegroundColor Yellow
+Write-Host "2 - In-Place Upgrade / Repair         (Veri kaybetmeden yukselt - TPM Secenekli)" -ForegroundColor Yellow
+Write-Host "3 - Create Bootable Format USB        (Format USB bellegi hazirla - UEFI)" -ForegroundColor Yellow
+Write-Host "4 - Check ISO Editions & Build        (ISO icindeki surumleri ve yapiyi kontrol et)" -ForegroundColor Yellow
+Write-Host "5 - Verify SHA-256 Hash               (ISO SHA-256 dogrulama kodu hesapla)" -ForegroundColor Yellow
+Write-Host ""
+
+$islem = Read-Host "Select Option / Islem Secin (1-5)"
+
+if ($islem -notin @("1", "2", "3", "4", "5")) {
+    Write-Host "Invalid selection / Gecersiz secim yaptiniz." -ForegroundColor Red
+    Read-Host "Press Enter to exit / Cikmak icin Enter'a basin"
+    return
+}
+
+if ($islem -eq "1") {
+    Write-Host ""
+    Write-Host "1 - Windows 11" -ForegroundColor Yellow
+    Write-Host "2 - Windows 10" -ForegroundColor Yellow
+    $winSec = Read-Host "Select Windows Version / Windows Surumu Secin (1 veya 2)"
+    if ($winSec -notin @("1", "2")) {
+        Write-Host "Invalid selection / Gecersiz secim." -ForegroundColor Red
+        Read-Host "Press Enter to exit / Cikmak icin Enter'a basin"
+        return
+    }
+
+    if ($winSec -eq "1") {
+        Write-Host ""
+        Write-Host "1 - Latest (En Guncel Surum)" -ForegroundColor Yellow
+        Write-Host "2 - 26H2" -ForegroundColor Yellow
+        Write-Host "3 - 25H2" -ForegroundColor Yellow
+        Write-Host "4 - 24H2" -ForegroundColor Yellow
+        Write-Host "5 - 23H2" -ForegroundColor Yellow
+        $relSec = Read-Host "Select Release / Alt Surum Secin (1-5)"
+        if ($relSec -eq "1") { $hedefSurum = "Latest" }
+        elseif ($relSec -eq "2") { $hedefSurum = "26H2" }
+        elseif ($relSec -eq "3") { $hedefSurum = "25H2" }
+        elseif ($relSec -eq "4") { $hedefSurum = "24H2" }
+        elseif ($relSec -eq "5") { $hedefSurum = "23H2" }
+        else {
+            Write-Host "Invalid release / Gecersiz alt surum secimi." -ForegroundColor Red
+            Read-Host "Press Enter to exit / Cikmak icin Enter'a basin"
+            return
+        }
+    } else {
+        $hedefSurum = "22H2"
+    }
+
+    $sistemDili = (Get-WinSystemLocale).Name
+    Write-Host ""
+    Write-Host "Detected System Language / Algilanan Sistem Dili: $sistemDili" -ForegroundColor Cyan
+    Write-Host "1 - Auto System Language ($sistemDili - Otomatik Sistem Dili)" -ForegroundColor Yellow
+    Write-Host "2 - Turkish (tr-TR - Turkce)" -ForegroundColor Yellow
+    Write-Host "3 - English (en-US - Ingilizce)" -ForegroundColor Yellow
+    Write-Host "4 - Custom Language Code (Diger dil kodu gir: orn. de-DE, fr-FR, ar-SA)" -ForegroundColor Yellow
+    $dilSec = Read-Host "Select Language / Dil Secin (1-4)"
+
+    if ($dilSec -eq "1") { $hedefDil = $sistemDili }
+    elseif ($dilSec -eq "2") { $hedefDil = "tr-TR" }
+    elseif ($dilSec -eq "3") { $hedefDil = "en-US" }
+    elseif ($dilSec -eq "4") { $hedefDil = Read-Host "Enter language code / Dil kodunu yazin (orn. de-DE)" }
+    else {
+        Write-Host "Invalid language / Gecersiz dil secimi." -ForegroundColor Red
+        Read-Host "Press Enter to exit / Cikmak icin Enter'a basin"
+        return
+    }
+
+    New-Item -ItemType Directory -Force -Path "C:\WindowsISO" | Out-Null
+    Set-Location "C:\WindowsISO"
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+    Write-Host "Downloading official Fido ISO fetcher / Resmi Microsoft ISO indirici hazirlaniyor..." -ForegroundColor Cyan
+    Invoke-WebRequest -Uri "https://githubusercontent.com" -OutFile "C:\WindowsISO\Fido.ps1" -UseBasicParsing
+
+    $winAd = if ($winSec -eq "1") { "Windows 11" } else { "Windows 10" }
+    Write-Host "Fetching official Microsoft download link for $winAd $hedefSurum ($hedefDil)..." -ForegroundColor Green
+    $url = powershell -ExecutionPolicy Bypass -File "C:\WindowsISO\Fido.ps1" -Win $winAd -Rel $hedefSurum -Lang $hedefDil -Arch x64 -GetUrl
+
+    if ($url -match "^http") {
+        $dosyaAdi = if ($winSec -eq "1") { "Win11_${hedefSurum}${hedefDil}_x64.iso" } else { "Win10${hedefSurum}_${hedefDil}_x64.iso" }
+        $tamYol = "C:\WindowsISO\$dosyaAdi"
+        Write-Host "Downloading $dosyaAdi to C:\WindowsISO / ISO indiriliyor..." -ForegroundColor Green
+        Start-BitsTransfer -Source $url -Destination $tamYol -DisplayName "Downloading $winAd $hedefSurum ISO"
+        Write-Host "Download complete! / Indirme tamamlandi: $tamYol" -ForegroundColor Green
+    } else {
+        Write-Host "Selected release link unavailable directly, launching interactive Fido / Etkilesimli secici aciliyor..." -ForegroundColor Yellow
+        powershell -ExecutionPolicy Bypass -File "C:\WindowsISO\Fido.ps1"
+    }
+}
+if ($islem -eq "2") {
+    $isoYol = ISO-Sec
+    if (-not $isoYol) {
+        Read-Host "Press Enter to exit / Cikmak icin Enter'a basin"
+        return
+    }
+
+    Write-Host ""
+    Write-Host "=== UPGRADE MODE / YUKSELTME MODU ===" -ForegroundColor Cyan
+    Write-Host "1 - Standard Setup (Standart Kurulum - TPM 2.0 ve Donanim Kontrollu)" -ForegroundColor Yellow
+    Write-Host "2 - Bypass Setup   (TPM Bypass Kurulum - Eski Bilgisayarlar Icin /product server)" -ForegroundColor Yellow
+    $tpmSec = Read-Host "Select Setup Mode / Kurulum Modunu Secin (1 veya 2)"
+
+    if ($tpmSec -notin @("1", "2")) {
+        Write-Host "Invalid selection / Gecersiz secim." -ForegroundColor Red
+        Read-Host "Press Enter to exit / Cikmak icin Enter'a basin"
+        return
+    }
+
+    Write-Host "Mounting ISO / ISO sanal surucuye baglaniyor..." -ForegroundColor Cyan
+    $mount = Mount-DiskImage -ImagePath $isoYol -PassThru
+    $driveLetter = ($mount | Get-Volume).DriveLetter
+    $setupExe = "${driveLetter}:\setup.exe"
+
+    if (Test-Path $setupExe) {
+        if ($tpmSec -eq "1") {
+            Write-Host "Starting Standard Windows Setup / Standart kurulum baslatiliyor..." -ForegroundColor Green
+            Start-Process -FilePath $setupExe
+        } else {
+            Write-Host "Starting TPM Bypass Windows Setup (/product server) / TPM Bypass kurulum baslatiliyor..." -ForegroundColor Green
+            Start-Process -FilePath $setupExe -ArgumentList "/product server"
+        }
+    } else {
+        Write-Host "ERROR: setup.exe not found in ISO! / HATA: ISO icinde setup.exe bulunamadi!" -ForegroundColor Red
+    }
+}
+
+if ($islem -eq "3") {
+    $isoYol = ISO-Sec
+    if (-not $isoYol) {
+        Read-Host "Press Enter to exit / Cikmak icin Enter'a basin"
+        return
+    }
+
+    Write-Host ""
+    Write-Host "=== CONNECTED USB DRIVES / TAKILI USB BELLEKLER ===" -ForegroundColor Cyan
+    $usbler = Get-Disk | Where-Object { $_.BusType -eq "USB" }
+    if (-not $usbler) {
+        Write-Host "No USB drive detected! / Takili USB bellek bulunamadi!" -ForegroundColor Red
+        Read-Host "Press Enter to exit / Cikmak icin Enter'a basin"
+        return
+    }
+
+    foreach ($u in $usbler) {
+        $boyut = [math]::Round($u.Size / 1GB, 1)
+        Write-Host "Disk $($u.Number) - $($u.FriendlyName) ($boyut GB)" -ForegroundColor Yellow
+    }
+
+    $diskNo = Read-Host "Enter USB Disk Number to FORMAT / Bicimlendirilecek USB Disk Numarasini girin"
+    $onay = Read-Host "WARNING: ALL DATA ON DISK $diskNo WILL BE ERASED! Type EVET to continue / TUM VERILER SILINECEK! Onaylamak icin EVET yazin"
+    if ($onay -ne "EVET") {
+        Write-Host "Operation cancelled / Islem iptal edildi." -ForegroundColor Yellow
+        Read-Host "Press Enter to exit / Cikmak icin Enter'a basin"
+        return
+    }
+
+    Write-Host "Formatting USB drive / USB bellek bicimlendiriliyor..." -ForegroundColor Cyan
+    Clear-Disk -Number $diskNo -RemoveData -Confirm:$false
+    Initialize-Disk -Number $diskNo -PartitionStyle GPT
+    $part = New-Partition -DiskNumber $diskNo -UseMaximumSize -AssignDriveLetter
+    Format-Volume -DriveLetter $part.DriveLetter -FileSystem NTFS -NewFileSystemLabel "WIN_SETUP" -Confirm:$false | Out-Null
+
+    Write-Host "Mounting ISO and copying setup files / ISO baglaniyor ve dosyalar kopyalaniyor (3-5 dk surebilir)..." -ForegroundColor Green
+    $mount = Mount-DiskImage -ImagePath $isoYol -PassThru
+    $isoHarf = ($mount | Get-Volume).DriveLetter
+    Copy-Item -Path "${isoHarf}:\*" -Destination "$($part.DriveLetter):\" -Recurse -Force
+    Dismount-DiskImage -ImagePath $isoYol | Out-Null
+    Write-Host "Bootable Format USB is ready! / Format USB bellegi hazir! ($($part.DriveLetter):\)" -ForegroundColor Green
+}
+
+if ($islem -eq "4") {
+    $isoYol = ISO-Sec
+    if (-not $isoYol) {
+        Read-Host "Press Enter to exit / Cikmak icin Enter'a basin"
+        return
+    }
+
+    Write-Host "Reading ISO editions / ISO icindeki surumler okunuyor..." -ForegroundColor Cyan
+    $mount = Mount-DiskImage -ImagePath $isoYol -PassThru
+    $driveLetter = ($mount | Get-Volume).DriveLetter
+    $wimPath = "${driveLetter}:\sources\install.wim"
+    if (-not (Test-Path $wimPath)) { $wimPath = "${driveLetter}:\sources\install.esd" }
+
+    if (Test-Path $wimPath) {
+        dism /Get-WimInfo /WimFile:$wimPath
+    } else {
+        Write-Host "install.wim or install.esd not found! / Surum dosyasi bulunamadi!" -ForegroundColor Red
+    }
+    Dismount-DiskImage -ImagePath $isoYol | Out-Null
+}
+
+if ($islem -eq "5") {
+    $isoYol = ISO-Sec
+    if (-not $isoYol) {
+        Read-Host "Press Enter to exit / Cikmak icin Enter'a basin"
+        return
+    }
+
+    Write-Host "Calculating SHA-256 Hash / SHA-256 dogrulama kodu hesaplaniyor (Lutfen bekleyin)..." -ForegroundColor Cyan
+    $hash = Get-FileHash -Path $isoYol -Algorithm SHA256
+    Write-Host "File / Dosya : $($hash.Path)" -ForegroundColor Yellow
+    Write-Host "SHA-256      : $($hash.Hash)" -ForegroundColor Green
+}
+
+Set-Location "C:\"
+Read-Host "Press Enter to exit / Cikmak icin Enter'a basin"
